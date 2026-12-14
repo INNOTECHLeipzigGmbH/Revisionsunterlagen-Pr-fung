@@ -441,12 +441,46 @@ function cardHtml(p) {
   </button>`;
 }
 
+/* ============ Verknüpfung mit dem Projektstatus-Board (kaufland_status) ============ */
+let LINK = null;              // { id, projekt, projektnummer } aus ?projekt_id= / ?projektnummer=, solange eine neue Prüfung angelegt wird
+const pidOf = p => (p && p.protokoll && p.protokoll.projekt_id) || null;
+async function ladeStatusProjekt(projektId, projektnummer) {
+  let rows = [];
+  if (projektId) rows = await api(`kaufland_status?id=eq.${encodeURIComponent(projektId)}&select=id,data`);
+  if (!rows.length && projektnummer) rows = await api(`kaufland_status?data->>projektnummer=eq.${encodeURIComponent(projektnummer)}&select=id,data`);
+  if (!rows.length) return null;
+  const d = rows[0].data || {};
+  return { id: rows[0].id, projekt: String(d.projekt || "").trim(), projektnummer: String(d.projektnummer || "").trim() };
+}
+async function oeffneAusLink(projektId, projektnummer) {
+  let sp = null;
+  try { sp = await ladeStatusProjekt(projektId, projektnummer); } catch (e) { console.error(e); }
+  const id = (sp && sp.id) || projektId || null;
+  const nr = (sp && sp.projektnummer) || projektnummer || "";
+  // 1. bereits verknüpfte Prüfung
+  let p = id ? PRUEFUNGEN.find(x => pidOf(x) === id) : null;
+  // 2. ersatzweise: noch unverknüpfte Prüfung mit gleicher Nummer -> verknüpfen
+  if (!p && nr) p = PRUEFUNGEN.find(x => !pidOf(x) && String(x.marktnummer || "").trim() === nr);
+  if (p) {
+    await openPruefung(p.id);
+    if (id && pidOf(CUR) !== id) { CUR.protokoll = Object.assign(CUR.protokoll || {}, { projekt_id: id }); scheduleHead(); renderPruefung(); }
+    return;
+  }
+  // 3. noch keine Prüfung: Anlegen-Dialog mit Daten aus dem Statusboard
+  renderListe();
+  if (!sp && !projektnummer) return toast("Projekt im Statusboard nicht gefunden.");
+  LINK = { id, projekt: (sp && sp.projekt) || "", projektnummer: nr };
+  neuDialog();
+}
+
 function neuDialog() {
+  const L = LINK || {};
   openModal(`<div class="modal-h"><h3>Neue Prüfung anlegen</h3><button type="button" class="btn small" data-act="close">✕</button></div>
   <div class="modal-b">
+    ${L.id ? `<p class="note">Verknüpft mit dem Projektstatus-Board: <b>${esc(L.projekt || L.id)}</b>${L.projektnummer ? ` · ${esc(L.projektnummer)}` : ""}. Name und Nummer sind übernommen und können angepasst werden.</p>` : ""}
     <div class="grid2">
-      <label class="fl">Markt (Ort) *<input id="n-markt" placeholder="z. B. Lutherstadt Wittenberg"></label>
-      <label class="fl">Marktnummer<input id="n-nr" placeholder="z. B. 2920"></label>
+      <label class="fl">Markt (Ort) *<input id="n-markt" placeholder="z. B. Lutherstadt Wittenberg" value="${esc(L.projekt || "")}"></label>
+      <label class="fl">Marktnummer<input id="n-nr" placeholder="z. B. 2920" value="${esc(L.projektnummer || "")}"></label>
       <label class="fl">Region<select id="n-region"><option value="">–</option>${REGIONEN.map(r => `<option>${r}</option>`).join("")}</select></label>
       <label class="fl">Besitzverhältnis<select id="n-besitz"><option value="">–</option>${BESITZ.map(r => `<option>${r}</option>`).join("")}</select></label>
       <label class="fl">Art<input id="n-art" value="FiMa"></label>
@@ -461,9 +495,10 @@ async function neuSpeichern() {
   const markt = ($("#n-markt").value || "").trim();
   if (!markt) { $("#n-markt").focus(); return; }
   const row = { id: newId(), markt, marktnummer: ($("#n-nr").value || "").trim() || null, region: $("#n-region").value || null, besitz: $("#n-besitz").value || null, art: ($("#n-art").value || "").trim() || null, eroeffnung: $("#n-eo").value || null, stand: todayIso(), vorlage: TEMPLATE.version, scope: {}, firmen: {}, protokoll: { markt, marktnummer: ($("#n-nr").value || "").trim(), region: $("#n-region").value || "", besitz: $("#n-besitz").value || "" } };
+  if (LINK && LINK.id) row.protokoll.projekt_id = LINK.id;
   try {
     const res = await api("revision_pruefungen", { method: "POST", prefer: "return=representation", body: row });
-    PRUEFUNGEN.push(res[0]); closeModal(); await openPruefung(res[0].id);
+    LINK = null; PRUEFUNGEN.push(res[0]); closeModal(); await openPruefung(res[0].id);
   } catch (e) { alert("Anlegen fehlgeschlagen: " + e.message); }
 }
 
@@ -480,6 +515,7 @@ async function openPruefung(id) {
   secKey = first ? first.key : TEMPLATE.sections[0].key;
   try { history.replaceState(null, "", `?p=${encodeURIComponent(id)}`); } catch (e) {}
   renderPruefung();
+  syncKpiSummary();
 }
 function renderPruefung() {
   const p = CUR;
@@ -489,7 +525,8 @@ function renderPruefung() {
     <div class="phead">
       <div class="phead-top">
         <div style="flex:1;min-width:220px"><h2>${esc(p.markt)}${p.marktnummer ? ` · ${esc(p.marktnummer)}` : ""}</h2>
-          <div class="meta">${[p.region, p.besitz, p.art, p.eroeffnung ? "EÖ " + fmtDate(p.eroeffnung) : ""].filter(Boolean).map(esc).join(" · ")}</div></div>
+          <div class="meta">${[p.region, p.besitz, p.art, p.eroeffnung ? "EÖ " + fmtDate(p.eroeffnung) : ""].filter(Boolean).map(esc).join(" · ")}</div>
+          ${pidOf(p) ? `<div class="chips"><span class="chip" title="Projekt-ID ${esc(pidOf(p))}">↔ mit Projektstatus verknüpft</span></div>` : ""}</div>
         <button type="button" class="btn" data-act="stamm">Stammdaten bearbeiten</button>
         <button type="button" class="btn danger" data-act="archiv">${p.archiviert ? "Wiederherstellen" : "Archivieren"}</button>
       </div>
@@ -508,6 +545,17 @@ function kpiHtml(k) {
 function refreshKpis() {
   const el = $("#kpis"); if (el) el.innerHTML = kpiHtml(kpis(CUR, PUNKTE));
   renderSidebarCounts();
+  syncKpiSummary();
+}
+// Kurzfassung für das Projektstatus-Board (protokoll.kpi), nur schreiben wenn sich etwas geändert hat
+function syncKpiSummary() {
+  if (!CUR) return;
+  const k = kpis(CUR, PUNKTE);
+  const neu = { geprueft: k.ok, gesamt: k.total, liegen_vor: k.liegt, maengel: k.mangel, ueberfaellig: k.faellig };
+  const alt = (CUR.protokoll && CUR.protokoll.kpi) || {};
+  if (Object.keys(neu).every(x => alt[x] === neu[x])) return;
+  CUR.protokoll = Object.assign(CUR.protokoll || {}, { kpi: neu });
+  scheduleHead();
 }
 function renderTab() {
   $$(".tabs button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.t === tab)));
@@ -1090,7 +1138,7 @@ document.addEventListener("click", async e => {
   const act = t.dataset.act;
   switch (act) {
     case "toggle-archiv": showArchiv = !showArchiv; renderListe(); break;
-    case "neu": neuDialog(); break;
+    case "neu": LINK = null; neuDialog(); break;
     case "neu-save": neuSpeichern(); break;
     case "open": openPruefung(t.dataset.id); break;
     case "close": closeModal(); break;
@@ -1152,7 +1200,7 @@ document.addEventListener("change", e => {
     updateRowStyles(row, id); refreshKpis();
     return;
   }
-  if (el.id === "gw-scope") { CUR.scope[secKey] = el.checked; scheduleHead(); renderCheck(); const k = $("#kpis"); if (k) k.innerHTML = kpiHtml(kpis(CUR, PUNKTE)); return; }
+  if (el.id === "gw-scope") { CUR.scope[secKey] = el.checked; scheduleHead(); renderCheck(); const k = $("#kpis"); if (k) k.innerHTML = kpiHtml(kpis(CUR, PUNKTE)); syncKpiSummary(); return; }
   if (el.id === "chk-alle") { fil.alleGewerke = el.checked; renderCheck(); return; }
   if (el.id === "a-input") { const id = $("#modal-root [data-for]").dataset.for; uploadFiles(id, Array.from(el.files)); el.value = ""; return; }
   if (el.id === "o-input") { ordnerGewaehlt(el.files); return; }
@@ -1170,8 +1218,11 @@ async function init() {
     $("#app").innerHTML = `<div class="empty">Verbindung zur Datenbank fehlgeschlagen: ${esc(e.message)}<br><button type="button" class="btn" onclick="location.reload()">Erneut versuchen</button></div>`;
     return;
   }
-  const pid = new URLSearchParams(location.search).get("p");
-  if (pid && PRUEFUNGEN.some(p => p.id === pid)) await openPruefung(pid); else renderListe();
+  const qs = new URLSearchParams(location.search);
+  const pid = qs.get("p");
+  const linkId = (qs.get("projekt_id") || "").trim(), linkNr = (qs.get("projektnummer") || "").trim();
+  if (linkId || linkNr) await oeffneAusLink(linkId, linkNr);
+  else if (pid && PRUEFUNGEN.some(p => p.id === pid)) await openPruefung(pid); else renderListe();
   // Übersicht regelmäßig auffrischen, solange gerade nichts bearbeitet wird
   setInterval(async () => {
     if (CUR || $("#mbg") || document.hidden) return;
